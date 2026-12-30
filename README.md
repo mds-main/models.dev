@@ -249,12 +249,31 @@ Rules:
 
 ### Validation
 
-Run these before opening a PR (a GitHub Action runs them too):
+Run checks locally before opening a PR. This fork has no hosted build, review or release jobs. Use Bun and Node.js 24 with npm from the repository root.
 
 ```bash
-bun validate      # schema, required fields, TOML syntax; rejects non-v2 model files
-bun run v1:check  # lists any change to the published v1 API output
+bun install --frozen-lockfile
+bun run check     # catalog validation, SDK generation, type checks, tests and review rules
+bun run v1:check  # compare catalog edits against origin/dev, or pass a specific base commit
+bun test --timeout 120000  # full regression suite, including loopback server tests
 ```
+
+For catalog refreshes, see [sync.md](sync.md). For local PR and issue triage, stale labels, retries and failed checks, see [REVIEW.md](REVIEW.md).
+
+### Local releases
+
+Both commands below run the checks first. By default they work offline after dependency installation. They do not publish or deploy.
+
+```bash
+bun run deploy:local  # build the site and API files in packages/web/dist
+bun run sdk:release   # build the SDK and preview the npm package contents
+```
+
+For authorized maintainers only, run one release at a time from a clean, reviewed commit.
+
+- **Cloudflare:** Supply `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_DEFAULT_ACCOUNT_ID` through your local credential manager. Configure SST's `PosthogToken`, `LakeEndpoint` and `LakeToken` for the target stage. Run `bun run deploy:local --stage=staging --apply` to deploy to that account. The `dev` stage binds the upstream domains `models.dev` and `models.opencode.ai`. Only their owners should select it, with the additional flag `--upstream-domains`. Use the Pulumi version bundled with the pinned SST release.
+- **npm:** Verify the name in `packages/sdk/package.json` and your npm account first. The default name belongs to upstream. A fork needs its own authorized, previously published package or permission to release upstream. Run `bun run sdk:release --publish=<exact-package-name> --bump=patch` with the placeholder replaced. Choose `patch`, `minor` or `major`. Add `--if-changed` for data releases to skip an unchanged snapshot. Publishing uses local npm authentication and does not issue hosted provenance. The source manifest is restored after publication.
+- **Manual release tags:** After npm confirms success, use the printed version to tag that exact commit with `git tag sdk-vX.Y.Z`. Verify the remote and tag before running `git push origin refs/tags/sdk-vX.Y.Z`. Neither command runs automatically.
 
 ### API Reference
 

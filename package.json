@@ -16,6 +16,10 @@
   },
   "scripts": {
     "test": "bun test",
+    "check": "bun validate > /dev/null && bun run --cwd packages/sdk test && node --test scripts/review.test.mjs scripts/release.test.mjs",
+    "build:web": "bun run --cwd packages/web build",
+    "deploy:local": "bun scripts/deploy.ts",
+    "sdk:release": "bun packages/sdk/script/publish.ts",
     "validate": "bun ./packages/core/script/validate.ts",
     "v1:check": "bun ./packages/core/script/v1-check.ts",
     "aimlapi:sync": "bun ./packages/core/script/sync-models.ts aimlapi",

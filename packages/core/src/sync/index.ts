@@ -119,8 +119,8 @@ export interface SyncProvider<SourceModel> {
   name: string;
   modelsDir: string;
   /**
-   * Do not create new local TOMLs for remote-only models. Instead open one
-   * deduped GitHub issue per missing model ID.
+   * Skip new local TOMLs for remote-only models. With --open-issues, open
+   * one deduplicated issue per missing model ID.
    */
   skipCreates?: boolean;
   /** Copy hand-set capabilities from the same host's previous model in the family onto new files (default true). */
@@ -388,6 +388,7 @@ type ProviderID = keyof typeof providers;
 interface SyncOptions {
   dryRun?: boolean;
   openIssues?: boolean;
+  reportMissing?: boolean;
   newOnly?: boolean;
   /** Catalog root used to resolve raw lab TOMLs (default: current directory). */
   dir?: string;
@@ -735,11 +736,13 @@ export async function syncProvider<SourceModel>(
     ...(provider.skipCreates === true ? skippedRemote : []),
     ...missingReasoning.keys(),
   ])];
-  if (
-    provider.trackMissingModels !== false
-    && issueModels.length > 0
-    && options.openIssues === true
-  ) {
+  if (provider.trackMissingModels !== false && options.reportMissing && !options.openIssues) {
+    const reported = notices.join("\n");
+    for (const id of issueModels) {
+      if (!reported.includes(`\`${id}\``)) notices.push(`Missing model for manual review: \`${id}\``);
+    }
+  }
+  if (provider.trackMissingModels !== false && issueModels.length > 0 && options.openIssues) {
     try {
       notices.push(
         ...await openMissingModelIssues(
@@ -753,10 +756,6 @@ export async function syncProvider<SourceModel>(
       const notice = `Failed to open missing-model GitHub issues: ${message}`;
       notices.push(notice);
       console.error(notice);
-      // Surface as a workflow annotation: on no-change hours the notice never
-      // reaches a PR body, so a broken token or full dedupe window would
-      // otherwise disable issue opens silently while runs stay green.
-      if (process.env.GITHUB_ACTIONS === "true") console.log(`::error::${provider.id}: ${notice}`);
     }
   }
 
@@ -1331,7 +1330,6 @@ async function writeReport(target: string, results: SyncResult[]) {
     }
   }
 
-  lines.push("", "This PR was created automatically by the model sync workflow.");
   await Bun.write(".sync/model-sync-report.md", `${lines.join("\n")}\n`);
 }
 
@@ -1352,7 +1350,7 @@ function leadingComments(text: string) {
   return header.length > 0 ? `${header.join("\n")}\n` : "";
 }
 
-const SYNC_FLAGS = ["--dry-run", "--new-only", "--open-issues", "--no-issues", "--list-providers"];
+const SYNC_FLAGS = ["--patches", "--dry-run", "--new-only", "--open-issues", "--no-issues", "--list-providers"];
 
 export const SYNC_USAGE = `Usage: bun ./packages/core/script/sync-models.ts [target] [flags]
 
@@ -1361,7 +1359,8 @@ target    a provider id, or a group (${Object.keys(groups).join(", ")}); default
 flags
   --dry-run         report changes without writing files
   --new-only        only create models that have no file yet
-  --open-issues     open missing-model issues (default only in GitHub Actions)
+  --patches         save validated patches from isolated copies of HEAD (supports target "all")
+  --open-issues     explicitly create missing-model issues in GH_REPO
   --no-issues       never open missing-model issues
   --list-providers  print the provider matrix as JSON
   -h, --help        print this message`;
@@ -1384,13 +1383,31 @@ export async function main(args = process.argv.slice(2)) {
     return;
   }
 
-  const target = args.find((arg) => !arg.startsWith("-")) ?? "aggregators";
+  const targets = args.filter((arg) => !arg.startsWith("-"));
+  const target = targets[0] ?? "aggregators";
+  if (targets.length > 1 || (args.includes("--open-issues") && args.includes("--no-issues"))) {
+    throw new Error(SYNC_USAGE);
+  }
+  if (args.includes("--patches")) {
+    if (args.includes("--open-issues") || args.includes("--dry-run")) {
+      throw new Error("--patches cannot be combined with --open-issues or --dry-run");
+    }
+    const ids = target === "all" ? Object.keys(providers)
+      : Object.hasOwn(groups, target) ? groups[target as keyof typeof groups]
+      : Object.hasOwn(providers, target) ? [target] : undefined;
+    if (!ids) throw new Error(`Unknown sync target: ${target}`);
+    const { collectPatches } = await import("../../script/sync-patches.js");
+    if (!await collectPatches(ids, args.includes("--new-only"))) process.exitCode = 1;
+    return;
+  }
+  if (args.includes("--open-issues") && !args.includes("--dry-run") && !process.env.GH_REPO) {
+    throw new Error("Specify the issue destination explicitly with GH_REPO=owner/repository");
+  }
   const results = await syncTargets(target, {
     dryRun: args.includes("--dry-run"),
     newOnly: args.includes("--new-only"),
-    // Only GitHub Actions opens issues by default; local needs --open-issues.
-    openIssues: args.includes("--open-issues")
-      || (process.env.GITHUB_ACTIONS === "true" && !args.includes("--no-issues")),
+    openIssues: args.includes("--open-issues"),
+    reportMissing: true,
   });
 
   await writeReport(target, results);

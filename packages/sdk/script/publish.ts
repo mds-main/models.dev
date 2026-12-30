@@ -7,22 +7,33 @@
 //   the currently published tarball;
 // - package.json is restored after publishing.
 //
-// Auth: npm Trusted Publishing (OIDC) in CI — no token needed once the
-// package is linked to this repo+workflow on npmjs.com. `--provenance` is
-// added automatically when running in GitHub Actions.
+// Local preview by default. Only --publish=<exact package name> contacts npm.
 
 import path from "node:path"
-import { appendFile, mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
+import { parseArgs } from "node:util"
 import { tmpdir } from "node:os"
 import { $ } from "bun"
 import { loadCatalog, snapshotPayload } from "./generate.ts"
 
 const pkg = path.join(import.meta.dirname, "..")
-const packageName = "@opencode-ai/models"
 const packageJsonPath = path.join(pkg, "package.json")
-
-const bumpArg = process.argv.find((argument) => argument.startsWith("--bump="))?.slice("--bump=".length) ?? "patch"
-const ifChanged = process.argv.includes("--if-changed")
+const packageJsonText = await Bun.file(packageJsonPath).text()
+const packageJson = JSON.parse(packageJsonText)
+const packageName: string = packageJson.name
+const { values } = parseArgs({
+  args: process.argv.slice(2),
+  options: {
+    bump: { type: "string", default: "patch" },
+    publish: { type: "string" },
+    "if-changed": { type: "boolean" },
+  },
+})
+const bumpArg = values.bump
+const ifChanged = values["if-changed"]
+if (values.publish !== undefined && values.publish !== packageName) {
+  throw new Error("Confirm the exact npm package name before publishing")
+}
 
 if (!["patch", "minor", "major"].includes(bumpArg)) {
   console.error(`Invalid --bump=${bumpArg}; expected patch, minor, or major`)
@@ -58,6 +69,14 @@ async function publishedSnapshotLine(): Promise<string | undefined> {
   }
 }
 
+await $`bun run check`.cwd(path.join(pkg, "../.."))
+if (values.publish === undefined) {
+  await $`bun run build`.cwd(pkg)
+  await $`npm pack --dry-run --ignore-scripts --offline`.cwd(pkg)
+  console.log("Local package preview only. Version and snapshot comparison require an explicit release.")
+  process.exit(0)
+}
+
 if (ifChanged) {
   const catalog = await loadCatalog()
   const fresh = `const data = /* @__PURE__ */ JSON.parse(${JSON.stringify(snapshotPayload(catalog))})`
@@ -73,19 +92,13 @@ const next = bump(current, bumpArg)
 
 console.log(`Publishing ${packageName}@${next} (${bumpArg} bump from ${current})`)
 
-const packageJsonText = await Bun.file(packageJsonPath).text()
-const packageJson = JSON.parse(packageJsonText)
-
 try {
   packageJson.version = next
   await Bun.write(packageJsonPath, JSON.stringify(packageJson, null, 2) + "\n")
 
-  const provenance = process.env["GITHUB_ACTIONS"] === "true" ? ["--provenance"] : []
-  await $`npm publish --access public ${provenance}`.cwd(pkg)
-
-  const output = process.env["GITHUB_OUTPUT"]
-  if (output !== undefined) await appendFile(output, `version=${next}\n`)
+  await $`npm publish --access public`.cwd(pkg)
   console.log(`Published ${packageName}@${next}`)
+  if (!ifChanged) console.log(`Manual release tag: sdk-v${next}`)
 } finally {
   await Bun.write(packageJsonPath, packageJsonText)
 }

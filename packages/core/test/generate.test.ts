@@ -39,7 +39,7 @@ describe("catalog generation", () => {
     await withFixture(async (root) => {
       await write(root, "providers/empty/provider.toml", providerToml("Empty"));
 
-      expect(generate(path.join(root, "providers"))).rejects.toThrow(
+      await expect(generate(path.join(root, "providers"))).rejects.toThrow(
         'Provider "empty" has no models',
       );
     });
@@ -312,7 +312,7 @@ env = { TARGET_RESOURCE = "LEGACY_RESOURCE", TARGET_KEY = "LEGACY_KEY" }
       expect(JSON.stringify(providers.legacy)).not.toContain("TARGET_");
 
       await write(root, "providers/legacy/models/plain.toml", `${providerFieldsToml()}`);
-      expect(generate(path.join(root, "providers"))).rejects.toThrow("can't have a models directory");
+      await expect(generate(path.join(root, "providers"))).rejects.toThrow("can't have a models directory");
     });
   });
 

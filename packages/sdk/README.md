@@ -52,7 +52,7 @@ Use it for no-network runtimes, tests, cold-start-sensitive paths, or as an expl
 const providers = await client.providers().catch(async () => (await import("@opencode-ai/models/snapshot")).providers)
 ```
 
-The published snapshot is at most ~24h behind the live API (data releases are automated).
+The snapshot reflects the catalog at the time of publication. Check its `generatedAt` timestamp for freshness.
 
 ### Effect
 

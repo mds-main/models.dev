@@ -156,7 +156,7 @@ test("discovery generates an empty provider, updates prices, preserves incomplet
     expect((await syncProvider(provider, { openIssues: false })).deleted).toBe(0);
     expect(await file.text()).toBe(previous);
     data = [];
-    expect(syncProvider(provider, { openIssues: false })).rejects.toThrow("empty catalog");
+    await expect(syncProvider(provider, { openIssues: false })).rejects.toThrow("empty catalog");
     expect(await file.text()).toBe(previous);
 
     data = [{ id: "example/new-unresolved-route" }];

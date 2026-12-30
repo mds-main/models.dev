@@ -39,7 +39,7 @@ async function views(dir: string) {
 }
 
 try {
-  await Bun.$`git -C ${root} worktree add -q --detach ${baseRoot} ${ref}`.quiet();
+  await Bun.$`git -C ${root} archive --format=tar ${baseCommit} | tar -xf - -C ${baseRoot}`.quiet();
   await symlink(path.join(root, "node_modules"), path.join(baseRoot, "node_modules"));
   console.log(`v1 check: working tree vs ${baseCommit} (${ref})`);
 
@@ -131,6 +131,5 @@ try {
   );
   process.exitCode = unchanged ? 0 : 1;
 } finally {
-  await Bun.$`git -C ${root} worktree remove --force ${baseRoot}`.quiet().nothrow();
   await rm(baseRoot, { recursive: true, force: true });
 }

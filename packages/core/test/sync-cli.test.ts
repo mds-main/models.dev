@@ -16,7 +16,7 @@ async function run(args: string[]) {
   } finally {
     console.log = log;
     console.error = error;
-    process.exitCode = exitCode;
+    process.exitCode = exitCode ?? 0;
   }
 }
 
@@ -33,4 +33,10 @@ test("an unknown flag fails instead of syncing the default target", async () => 
   expect(result.err).toContain("Unknown flag: --hlep");
   expect(result.out).not.toContain("Sync summary");
   expect(result.exitCode).toBe(1);
+});
+
+test("patch collection rejects unknown providers and issue writes before contacting a provider", async () => {
+  await expect(main(["all", "--patches", "--open-issues"])).rejects.toThrow("cannot be combined");
+  await expect(main(["invalid-provider", "--patches"])).rejects.toThrow("Unknown sync target");
+  await expect(main(["--open-issues", "--no-issues"])).rejects.toThrow("Usage");
 });

@@ -1,10 +1,8 @@
-TODO: delete
-
 # Model Sync Scripts
 
 Model syncs are centralized in `packages/core/src/sync/index.ts`. The runner owns file IO, TOML formatting, validation, reporting, dry runs, and deletion behavior. `packages/core/script/sync-models.ts` is only the CLI wrapper for `bun models:sync`. Individual provider sync modules only fetch source data, parse it, and translate each source model into the catalog schema.
 
-The grouped sync targets are available for local convenience, but CI syncs each provider separately so every provider gets its own reusable automation PR.
+Run catalog syncs locally. Use `--dry-run` for a preview or [collect isolated patches](#local-patches) when checking multiple providers. Both modes contact provider services. Supply any required read-only keys through the local shell or a secret manager.
 
 ## Commands
 
@@ -34,11 +32,12 @@ The grouped sync targets are available for local convenience, but CI syncs each 
 - `bun models:sync obscurify` syncs only Obscurify.ai.
 - `bun models:sync aggregators --dry-run` prints changes without writing model files.
 - `bun models:sync aggregators --new-only` creates new model files but skips updates and removals.
-- `bun models:sync <provider> --open-issues` opens GitHub issues for missing models (on by default only when `GITHUB_ACTIONS=true`).
-- `bun models:sync <provider> --no-issues` skips opening GitHub issues in Actions.
+- `bun models:sync all --patches` collects validated changes for review without modifying the checkout's catalog.
+- `GH_REPO=owner/repository bun models:sync <provider> --open-issues` explicitly allows GitHub issue and label writes in that repository.
+- `bun models:sync <provider> --no-issues` keeps the default local-only reporting behavior.
 - `bun validate` validates the generated catalog after a sync.
 
-Sync runs also write `.sync/model-sync-report.md` for the automation workflow PR body. Do not commit that report from local runs.
+Direct syncs write `.sync/model-sync-report.md` for review. Keep these reports out of commits.
 
 ## Runner Responsibilities
 
@@ -55,7 +54,7 @@ Sync runs also write `.sync/model-sync-report.md` for the automation workflow PR
 - Compares authored TOML shapes before writing so existing factored TOMLs stay factored instead of being expanded.
 - Replaces symlinked files safely by removing the symlink before writing.
 - Removes existing files that are no longer present in the desired synced set.
-- Writes `.sync/model-sync-report.md` for GitHub Actions.
+- Writes `.sync/model-sync-report.md` for local review.
 - When `skipCreates` is set and issue opens are enabled, opens one deduped GitHub issue per remote model missing from the local catalog (via `gh`).
 - When a provider selectively skips only some models, `missingModelID` can preserve existing metadata and mark those skips for the same deduped issue flow without disabling safe automatic creates.
 
@@ -63,23 +62,11 @@ Because the runner removes files missing from the desired set, a provider module
 
 ## Missing-model GitHub issues
 
-Providers that cannot safely auto-create TOMLs set `skipCreates: true`. In GitHub Actions (or with `--open-issues`), each skipped remote ID may open a GitHub issue unless the provider sets `trackMissingModels: false`:
+The default report lists skipped models that need authoring. All references below to opening or tracking issues apply only when you pass `--open-issues`. Otherwise the results stay local. A provider can set `skipCreates: true` to skip all new entries, or return an ID from `missingModelID` for just the models that need manual metadata. The runner preserves any existing local entry for that ID. Returning `undefined` for an intentional skip avoids a report. Providers with `trackMissingModels: false` opt out.
 
-1. Title: `[missing-model] <provider>: <model-id>` (stable for dedupe)
-2. Labels: `automation`, `model-sync`, `missing-model`, `provider:<id>`
-3. Lists existing issues (open **and** closed) with those labels; skips create when the title already exists
-4. Dispatches the Issue Fixer explicitly so issues created with `GITHUB_TOKEN` can still produce PRs
-5. If listing fails, creates nothing (fail closed)
+If you explicitly want to file issues, sign in with `gh`, confirm the destination in `GH_REPO` and run the command above with `--dry-run` first. The live command creates or updates labels and opens one issue per missing ID. It uses the title `[missing-model] <provider>: <model-id>` and the labels `automation`, `model-sync`, `missing-model` and `provider:<id>`. Existing titles count even on closed issues. If listing fails or reaches 1,000 matches, creation stops to avoid duplicates. Check the report for any errors. Review the issue queue manually. A first pass may find many IDs, including services intentionally omitted from the catalog.
 
-Every six hours, a recovery workflow checks the oldest open issues with all three automation labels. It redispatches up to three issues that are at least one hour old and have no closing pull request, so a missed or failed Issue Fixer run does not leave them stranded. The one-hour delay keeps the recovery run from racing the initial dispatch.
-
-Providers that can auto-create most models may instead return an ID from `missingModelID` only for `translateModel` skips that need manual metadata. The runner preserves an existing local entry for that ID while the issue is handled. Intentional skips return `undefined` and do not open issues.
-
-Requires `GH_TOKEN` on the sync workflow step. Local runs are notice-only unless `--open-issues`. Use `--no-issues` / `--dry-run` to skip creates. Each newly opened issue explicitly dispatches the issue-fixer workflow so an agent can research the missing metadata and open a model PR.
-
-The first Actions run may open a batch of issues per provider, including remote IDs the catalog intentionally omits (e.g. OpenAI whisper/tts/moderation surfaces, dated snapshots). This one-time volume is accepted by design: close unwanted issues once and the closed-title dedupe suppresses them permanently. If the dedupe list window (1000 labeled issues per provider) ever fills, the sync fails closed and creates nothing rather than risk duplicates.
-
-Pioneer and Ofox track remote-only chat models as missing-model issues. Their APIs are not authoritative enough to create complete TOMLs directly, so the issue-fixer agent researches the missing canonical and provider-specific metadata before opening a PR.
+For example, Pioneer and Ofox list remote-only chat models but lack the metadata needed to author full TOMLs. Research canonical and provider-specific details before adding them.
 
 Ollama Cloud tracks every remote-only ID from its public `/v1/models` endpoint as a missing-model issue. Existing provider TOMLs and entries absent from the endpoint are preserved because the inventory does not provide enough metadata to author complete entries or determine removals safely.
 
@@ -134,7 +121,7 @@ Provider sync code must use `base_model` and `base_model_omit`; do not write leg
 3. Export a `SyncProvider` implementation with `fetchModels`, `parseModels`, and `translateModel`.
 4. Add the provider to `providers` in `packages/core/src/sync/index.ts`.
 5. Add the provider ID to an existing group or create a new group in `groups`.
-6. Add any required API secrets to `.github/workflows/sync-models.yml` if the provider needs new credentials.
+6. Document any required environment variable names and supply credentials locally. Never commit secrets.
 7. Run `bun models:sync <provider> --dry-run` to inspect the first diff.
 8. Run `bun models:sync <provider>` to write files.
 9. Run `bun models:sync <provider> --dry-run` again and expect a clean result.
@@ -142,27 +129,29 @@ Provider sync code must use `base_model` and `base_model_omit`; do not write leg
 
 Prefer small, provider-specific PRs when adding a provider. If the provider has ambiguous source data, keep it out of shared groups until the source-of-truth behavior is clear.
 
-## Automation
+## Local patches
 
-`.github/workflows/sync-models.yml` runs every six hours and manually through `workflow_dispatch`.
+From a trusted checkout, install dependencies with `bun install --frozen-lockfile`. Export read-only provider credentials in your shell. Temporary copies exclude untracked files, including `.env`. Choose a single provider, a group or the full registered set.
 
-The workflow:
+```sh
+bun models:sync openrouter --patches
+bun models:sync direct --patches --new-only
+bun models:sync all --patches
+```
 
-- Checks out `dev`.
-- Installs dependencies with Bun.
-- Discovers sync providers with `bun models:sync --list-providers`.
-- Syncs every provider in one job, running `bun models:sync <provider>` for each in turn. Each provider starts from a clean `dev` so its patch contains only its own changes. A provider that fails to sync or validate is dropped and reported; the rest still sync and publish.
-- Runs `bun validate` after each provider that changed the catalog.
-- Uploads the changed providers' catalog changes as patches in one artifact. This job never sees the app's key. Its built-in token can open missing-model issues and dispatch the issue fixer, but can't change `dev` or workflows.
-- Runs one `publish` job with a token from the `models.dev automation` GitHub App, whose key is in the `automation` environment. It runs only the scripts in `.github/sync-models/`, not repository code, and creates or updates a provider-specific sync PR for each patch that changes only catalog TOML files. It enables auto-merge only when the sync job marked the change safe and the patch itself passes the same limits: every file is in that provider's `models/` folder, at most 10 models created, at most 10 deleted, at most 15 of both, no more than half of the provider's models deleted, and at least one model left.
-- Uses `.sync/model-sync-report.md` as the PR body.
-- Auto-merges syncs that `bun sync:auto-merge` marks safe. The app's PRs run `Validate Models` and its merges run `Deploy` as usual.
+Each provider runs against the same committed HEAD in a separate temporary clone. The command keeps your staged and unstaged edits intact. It never posts issues, publishes branches, pushes or merges. For a recurring six-hour review, invoke the last command locally at minute 17 of hours 0, 6, 12 and 18 UTC, allowing one run at a time. No schedule is installed automatically.
 
-Each provider writes to a fixed provider branch like `automation/sync-models-openrouter`. If that provider's sync PR is already open, later scheduled runs force-update the same branch and edit the existing PR instead of creating another one. Providers do not share unmerged changes with each other; OpenRouter only uses `base_model` for model metadata entries already present on `dev`.
+Read `summary.md` in the printed `.sync/patches-*` directory. Successful providers have individual reports and changed catalogs have corresponding patches. A sync or validation failure causes a nonzero exit after the remaining providers finish. Use the terminal diagnostics to retry just the failed providers. Each changed catalog must pass validation. Patches contain only catalog TOMLs and any new symlinks must resolve to TOMLs within `providers/`.
 
-CI automatically picks up providers registered in `providers` in `packages/core/src/sync/index.ts`. Adding a new sync provider there is enough to get a provider-specific sync branch, labels, title, and PR naming convention. The workflow only needs manual updates when a new provider requires new secrets or other environment variables.
+Review every patch. The report flags changes outside a provider's own model folder, more than 10 creations or deletions, over 15 combined, loss of more than half of a provider's models or its last model, Cloudflare AI Gateway deletions and sensitive reasoning metadata changes. The thresholds are advisory. Review pricing and limits even when a patch falls within them.
 
-Actions are pinned by commit SHA. Keep new workflow actions pinned the same way.
+To apply a reviewed patch, set `PATCH` to its path. Check for conflicts and verify the resulting catalog locally before a separate commit. If the v1 comparison detects a change, follow the compatibility rules in `AGENTS.md`.
+
+```sh
+git apply --stat "$PATCH"
+git apply --check "$PATCH" && git apply "$PATCH"
+bun validate && bun run v1:check HEAD
+```
 
 ## Eden AI Notes
 
@@ -173,7 +162,7 @@ Actions are pinned by commit SHA. Keep new workflow actions pinned the same way.
 - Latest aliases (`alias_of` plus an ID ending in `-latest`) get a distinct display name such as `Claude Fable Latest (Claude Fable 5.1)` so they do not collide with the versioned target in UIs that key on `name`. A name that resolves onto another model's lab entry is suffixed with its ID, e.g. `GLM-5.3 (glm-5.3-fast)`.
 - Reasoning effort options are derived from the lab's provider entry. A toggle-only or budget-only control is not an effort list; do not invent effort levels.
 - When the effort mapper cannot resolve controls, preserve the existing file's authored reasoning controls (`capabilities.reasoning`) while syncing other authoritative fields. Do not replace authored toggle, effort, or budget controls with `[]`.
-- New reasoning models with neither a resolved mapping nor authored controls remain skipped for manual authoring. No empty placeholder is generated, so the normal auto-merge policy remains unchanged; legitimate always-on `[]` entries are not blanket-blocked.
+- New reasoning models with neither a resolved mapping nor authored controls remain skipped for manual authoring. No empty placeholder is generated, so the normal review thresholds remain unchanged; legitimate always-on `[]` entries are not blanket-blocked.
 - IDs absent from the upstream catalog are removed. A response that is not the routable-name listing fails the sync before any file is touched.
 
 ## Concentrate Notes
@@ -224,7 +213,7 @@ Hugging Face is implemented in `packages/core/src/sync/providers/huggingface.ts`
 
 ## Prime Inference Notes
 
-- Run with `bun models:sync prime` or `bun prime:sync`. Registration enables the hourly provider-specific workflow; no API key or new workflow secret is required.
+- Run with `bun models:sync prime` or `bun prime:sync`. No API key is required.
 - Source: the public `https://api.pinference.ai/api/v1/models` endpoint. Pricing is already USD per million tokens. Context/output limits, supported parameters, modalities and published effort levels are API-authoritative.
 - Public tool-capable text models use existing lab metadata through `base_model`; lab facts and release dates are inherited. Published route names override the base name when different, so variants remain distinguishable. Generated TOMLs remain the inputs to the published catalog. They can be rebuilt from the API without an existing Prime model list.
 - Sparse metadata, unresolved lab identities and missing or unknown reasoning controls are reported for manual follow-up. Existing files for those still-listed IDs are retained; no placeholder controls or lab facts are invented, and the sync does not automatically open issues for sparse upstream rows.
@@ -244,7 +233,7 @@ EmpirioLabs is implemented in `packages/core/src/sync/providers/empiriolabs.ts`.
 
 ## Keln Notes
 
-- Run with `bun models:sync keln` or `bun keln:sync`. Registration enables the hourly provider-specific workflow; no API key or new workflow secret is required.
+- Run with `bun models:sync keln` or `bun keln:sync`. No API key is required.
 - Source: the public `https://api.keln.ai/v1/models` endpoint (OpenRouter's shape). Prices are USD per token as decimal strings and convert exactly to USD per million tokens. `context_length`, `input_modalities` and the per-model `reasoning` object are API-authoritative.
 - Model IDs use the Hugging Face organisation; `deepseek-ai/` and `minimaxai/` map to the `deepseek` and `minimax` metadata labs, every other prefix resolves as published. Lab facts, release dates and output limits are inherited via `base_model`.
 - Reasoning options come from the published `reasoning` object: `supported_efforts` becomes an effort option (with `none` when thinking can be switched off), an on/off-only model gets a toggle, and an always-on model with no published levels gets `[]`. Each file's header names the wire field.
@@ -255,7 +244,7 @@ EmpirioLabs is implemented in `packages/core/src/sync/providers/empiriolabs.ts`.
 
 OrcaRouter is implemented in `packages/core/src/sync/providers/orcarouter.ts`.
 
-- Run it with `bun models:sync orcarouter`. Both sources are public; no API key or workflow secret is needed.
+- Run it with `bun models:sync orcarouter`. Both sources are public and require no API key.
 - Sources: `https://api.orcarouter.ai/api/v1/models` (the served catalog in OpenRouter's shape: USD per token, context tiers as `pricing.overrides`) and `https://api.orcarouter.ai/api/pricing` (`create_cache_ratio`, the cache write price as a ratio of input, and `timed_pricing` peak windows in UTC).
 - Only priced rows with text output sync. OrcaRouter's own routers (`orcarouter/*`) list a price of `-1` and image or video generators are skipped; their files stay hand-authored.
 - Host namespaces map to labs (`grok/` to `xai`, `kimi/` to `moonshotai`, the rest as published) and resolve through the metadata resolver; rows without a lab file are listed in the notices.
@@ -264,7 +253,7 @@ OrcaRouter is implemented in `packages/core/src/sync/providers/orcarouter.ts`.
 - A new non-reasoning model is created as a `base_model` overlay (with `v2_only` when its lab file has it).
 - New OrcaRouter IDs ending in `-preview` are not created (a scoped decision from the #15001 review, not a catalog-wide rule); they are listed in the notices. Preview files already authored for OrcaRouter keep syncing.
 - A new reasoning model is created from the catalog's per-model `reasoning` object, OrcaRouter's statement of what its Chat Completions endpoint does: `mandatory` (nothing turns thinking off), `supported_efforts` (`reasoning_effort` values that change something; `none` turns thinking off), `toggle_field` (the request field that turns thinking on and off when `none` doesn't; written to the header as the toggle's wire path) and `reasoning_field` (`reasoning_content` or `reasoning_details`). A switchable model with neither `none` nor a `toggle_field`, or a model without the object, is not created and opens a missing-model issue for researched controls: `supported_parameters` lists `reasoning_effort` on every reasoner, and the host's earlier model in a family often takes other levels. Existing files keep their authored controls.
-- The object is checked per model: a missing, partial or differently shaped object (an unknown effort value, no `mandatory`) leaves that model to the missing-model path and never fails the run. `orcarouter` is not in the reasoning auto-merge allowlist, so a sync PR that creates reasoning models waits for review.
+- The object is checked per model: a missing, partial or differently shaped object (an unknown effort value, no `mandatory`) leaves that model to the missing-model path and never fails the run. `orcarouter` requires explicit review of reasoning model additions.
 - Models absent from the public list are kept (`deleteMissing: false`): it omits some served models, including the routers. Truncated (fewer than 20 rows), duplicate and malformed lists fail before writing.
 
 ## OpenRouter Notes
@@ -340,7 +329,7 @@ Cloudflare Workers AI is implemented in `packages/core/src/sync/providers/cloudf
 
 - Cloudflare AI Gateway is implemented in `packages/core/src/sync/providers/cloudflare-ai-gateway.ts`.
 - Source endpoints: `GET /accounts/{id}/ai/catalog/models` for model availability, context limits, and pricing, plus `GET /accounts/{id}/ai/catalog/models/{model}/schema` for reasoning controls exposed by compatible schemas.
-- Required auth: `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, or the production-token aliases documented in the provider README for local runs. The hourly workflow uses the canonical secret names.
+- Required auth: `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, or the production-token aliases documented in the provider README for local runs.
 - The sync manages proxied third-party models. Text-generation rows become normal model files. `Text-to-Speech`, `Automatic Speech Recognition`, image (`Text-to-Image`, `Image-to-Image`) and video (`Text-to-Video`, `Image-to-Video`, `video-to-video`) rows become v2-only files (`v2_only = true`) on the REST API's `POST /ai/run` route, with per-character, per-minute, per-image, per-megapixel, per-second or per-token costs. Music generation, image-to-document and `websocket` rows are left out on purpose, and image/video ids without a lab file stay in `skip`. Workers AI `@cf/...` models remain under `providers/cloudflare-workers-ai`.
 - `providers/cloudflare-ai-gateway/curation.toml` supplies base-model mappings, live-tested reasoning controls, structured-output support, limit overrides, and intentional skips that the catalog cannot express authoritatively.
 - New catalog entries without canonical lab metadata or required reasoning controls fail closed instead of generating incomplete TOMLs.
@@ -371,10 +360,10 @@ GitHub Copilot is implemented in `packages/core/src/sync/providers/github-copilo
 ## Novita AI Notes
 
 - Source: `https://api.novita.ai/openai/v1/models`.
-- CI key: `NOVITA_AI_API_KEY`; locally `NOVITA_AI_MODELS_DEV_KEY` takes precedence when set.
+- Use `NOVITA_AI_API_KEY` or set `NOVITA_AI_MODELS_DEV_KEY` to override it locally.
 - Sync existing chat models' input/output/cache prices, context/output limits, and context pricing tiers only. Preserve curated capabilities, reasoning controls, dates, descriptions, optional pricing, and leading wire/source comments.
 - Decimal `price_per_m_decimal` fields are USD/MTok; legacy integer fields are scaled by 10,000.
-- New eligible models use the existing missing-model issue-fixer pipeline, which opens separate PRs without enabling auto-merge. The update-only sync PRs use the normal auto-merge policy; no provider-specific exception is needed.
+- New eligible models appear in the missing-model report. Review additions separately from updates.
 - Never delete entries absent from the account-scoped inventory. In particular, the list omits working embedding/reranking routes. These remain hand-authored.
 - Skip deferred Sao10K routes, known unadvertised/development aliases, non-chat rows, zero-limit placeholders, and unpriced rows.
 
@@ -390,7 +379,7 @@ Mistral is implemented in `packages/core/src/sync/providers/mistral.ts`.
 - Pricing, output limits, reasoning controls, dates, and other metadata stay hand-authored because the endpoint does not expose them.
 - Reasoning controls are checked, not written. For each reasoning model the sync sends one chat request with `reasoning_effort: "minimal"` and `max_tokens: 1`; Mistral's rejection lists the accepted values. If they differ from the authored `effort` values, the model's file is left unchanged and a missing-model issue is opened with the diagnostic. This catches aliases that move to a model with different controls. Accepted values can include aliases (Mistral silently accepts `minimal` on `zai-glm-5-2`), so a probe that succeeds or returns an unrecognized message is treated as unknown and skips the check rather than writing guessed values.
 - A model that newly reports reasoning without authored `capabilities.reasoning` controls also fails closed with a missing-model issue.
-- Ordinary auto-merge rules apply: context, tool-calling, and modality updates can auto-merge, while any change to reasoning metadata still requires manual review because Mistral is not a reviewed reasoning provider.
+- Review context, tool-calling and modality updates. The report flags reasoning metadata changes for manual review.
 - Embedding, OCR, moderation, transcription, and TTS rows carry no chat metadata; their existing TOMLs are kept unchanged except for API tables.
 - API tables follow the capabilities: `completion_fim` adds `[api.fim]` (`/v1/fim/completions`), `moderation` adds `[api.moderations]` and `ocr` adds `[api.ocr]`, each with `aisdk = "none"` and `opencodeai = "none"`. They come after the file's first table, which v1 reads and the sync leaves alone; a file with none starts with Chat Completions, or with the model's only API.
 - New chat models are not created automatically (`skipCreates`). Each opens one deduped missing-model issue under its canonical ID (the row whose `id` equals its `name`), not once per alias.
@@ -404,7 +393,7 @@ xAI is implemented in `packages/core/src/sync/providers/xai.ts`.
 - Required auth: `XAI_API_KEY`.
 - The richer typed endpoints provide model IDs, creation timestamps, modalities, pricing for language models, and prompt/input limits where available.
 - Existing xAI models are updated from API-authoritative fields while local metadata is preserved for fields the API does not expose, especially output token limits and some feature/capability flags.
-- New xAI API models are not created automatically (`skipCreates`); each missing ID opens a deduped GitHub issue. Alias IDs of models already cataloged under their canonical ID are skipped silently and never reported as missing.
+- New xAI API models are not created automatically (`skipCreates`); each missing ID is reported. Alias IDs of models already cataloged under their canonical ID are skipped silently and never reported as missing.
 
 ## Tinfoil Notes
 
@@ -414,7 +403,7 @@ xAI is implemented in `packages/core/src/sync/providers/xai.ts`.
 - Existing Tinfoil models are updated from API-authoritative input, output, cached-input pricing, context windows, reasoning capability, and catalog availability.
 - Provider-specific metadata that the endpoint does not expose, including exact modalities, output limits, reasoning controls, and lifecycle status, remains hand-authored.
 - Reasoning controls are preserved for reasoners and removed when the API reports `reasoning: false`. A reasoner without authored controls fails sync for manual review rather than inventing an empty control set.
-- New token-priced chat, safety, and embedding models are not created automatically (`skipCreates`); each missing ID opens a deduped GitHub issue for hand-authored metadata.
+- New token-priced chat, safety, and embedding models are not created automatically (`skipCreates`); each missing ID is reported for hand-authored metadata.
 - Per-request tool, TTS, transcription, realtime, and document-processing services are ignored because their pricing cannot be represented by the token-cost schema.
 
 ## Thinking Machines Notes
@@ -445,7 +434,7 @@ xAI is implemented in `packages/core/src/sync/providers/xai.ts`.
 - No authentication is required; the catalog is public.
 - Existing Morph models are updated from the feed's input, cached-input and output prices and its context and output limits.
 - Reasoning controls, input MIME types, standby tiers, Messages API support and mid-conversation flags stay hand-authored from live probes.
-- New models are not created automatically (`skipCreates`); each missing ID opens a deduped GitHub issue. OpenRouter alias IDs (`morph-dsv4flash-0731`) and entries with `is_ready: false` are skipped silently. Files absent from the feed, such as `auto`, are kept.
+- New models are not created automatically (`skipCreates`); each missing ID is reported. OpenRouter alias IDs (`morph-dsv4flash-0731`) and entries with `is_ready: false` are skipped silently. Files absent from the feed, such as `auto`, are kept.
 
 ## NEAR AI Cloud Notes
 
@@ -459,7 +448,7 @@ xAI is implemented in `packages/core/src/sync/providers/xai.ts`.
 - No capability is taken from the endpoint, because its capability fields are wrong in both directions. `supported_features` lists `reasoning` for relayed routes that accept every documented reasoning parameter and still return no reasoning content, and omits it for others that plainly reason. `input_modalities` advertises image input for routes that reject it, and also reports an `embedding` modality the schema has no value for.
 - `capabilities.tools`, `structured_output` and lifecycle `status` are hand-authored.
 - New models are created as `base_model` overlays carrying only `cost`, keyed to the lab entry at `models/<lab>/<model>.toml` (NEAR AI namespaces such as `qwen`, `x-ai` and `z-ai` are mapped to `alibaba`, `xai` and `zhipuai`). Everything else, including limits, modalities, release date and knowledge cutoff, is inherited from the lab entry.
-- A new model whose lab entry has `reasoning = true` is not created. The endpoint says nothing about how a route turns reasoning on, off or up, so the run opens a deduped GitHub issue asking for the route's controls to be researched and hand-authored in `capabilities.reasoning`. Once that file exists, the sync keeps it priced like any other. Reasoning is judged from the lab entry, never from `supported_features`.
+- A new model whose lab entry has `reasoning = true` is not created. The endpoint says nothing about how a route turns reasoning on, off or up, so the run records a notice asking for the route's controls to be researched and hand-authored in `capabilities.reasoning`. Once that file exists, the sync keeps it priced like any other. Reasoning is judged from the lab entry, never from `supported_features`.
 - A live model with no lab entry is not created either, and opens a missing-model issue. `openai/privacy-filter` is skipped silently because the token-cost schema cannot describe it.
 - Absence removes a model, so the fetch refuses a response carrying fewer than twenty models: a truncated list that still parses would otherwise be indistinguishable from a mass retirement. A local entry the catalog cannot price is republished unchanged rather than dropped, because dropping it would delete a route that is still served.
 
@@ -482,7 +471,7 @@ xAI is implemented in `packages/core/src/sync/providers/xai.ts`.
 
 ## Meta Notes
 
-- Run with `bun models:sync meta` or as part of the `direct` group. Registration also enables the hourly provider-specific workflow; no new secret is required.
+- Run with `bun models:sync meta` or as part of the `direct` group. No new secret is required.
 - Sources: `https://dev.meta.ai/docs/models.md` and `https://dev.meta.ai/docs/pricing-rate-limits.md`.
 - Meta's `/v1/models` endpoint is team-scoped and exposes IDs and registry timestamps, not pricing or limits. Use the public documentation instead of treating account-visible IDs as public catalog additions.
 - Sync only the token-priced text models in the public model table. Update standard/contributor input, output, and cached-input USD/MTok prices and context windows. Keep output limits, modalities (including audio support caveats), reasoning controls, dates, inheritance, and other authored fields unchanged.
@@ -622,7 +611,7 @@ Some provider scripts in `packages/core/script/generate-*.ts` are not wired into
 
 ## Groq Notes
 
-- Source endpoint: `https://api.groq.com/openai/v1/models`, which needs `GROQ_API_KEY` (the workflow reads it from AWS Secrets Manager as `models.dev/release/GROQ_API_KEY`).
+- Source endpoint: `https://api.groq.com/openai/v1/models`, which needs `GROQ_API_KEY`.
 - Update-only for priced text models that already have a file: prices, the `input_cache_read` rate, `context_window` and `max_completion_tokens` come from the list. Reasoning efforts, service tiers, the Responses API and web search fees stay hand-authored, and new remote IDs open missing-model issues.
 - The list gives every model a cache rate at half its input price, even models Groq's [prompt caching page](https://console.groq.com/docs/prompt-caching) doesn't support, so the sync only updates a cache price the file already has.
 - Speech, transcription and unpriced models are left alone, and nothing is deleted when a model drops out of the list; mark it `status = "deprecated"` by hand.
